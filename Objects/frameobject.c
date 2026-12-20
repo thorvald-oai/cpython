@@ -345,6 +345,31 @@ add_overwritten_fast_local(PyFrameObject *frame, PyObject *obj)
     return 0;
 }
 
+#ifdef Py_GIL_DISABLED
+// GC skips slots at or above the stack pointer after frame.clear().
+// Keep a strong reference to deferred values in the frame's support tuple.
+static int
+set_cleared_local(PyFrameObject *frame, _PyStackRef *slot, PyObject *value)
+{
+    PyObject *old = PyStackRef_AsPyObjectBorrow(*slot);
+    if (old == value) {
+        return 0;
+    }
+    // Deferred values already have a supporting reference.
+    if (old != NULL && PyStackRef_RefcountOnObject(*slot) && !_Py_IsImmortal(old) &&
+        add_overwritten_fast_local(frame, old) < 0) {
+        return -1;
+    }
+    _PyStackRef ref = PyStackRef_FromPyObjectNew(value);
+    if (!PyStackRef_RefcountOnObject(ref) &&
+        add_overwritten_fast_local(frame, value) < 0) {
+        return -1;
+    }
+    PyStackRef_XSETREF(*slot, ref);
+    return 0;
+}
+#endif
+
 // The replaced value is returned in `*old_value` so that it is decref'd
 // outside stop the world.
 static int
@@ -360,6 +385,17 @@ framelocalsproxy_setfast_lock_held(PyFrameObject *frame, int i,
 #endif
 
     _PyLocals_Kind kind = _PyLocals_GetKind(co->co_localspluskinds, i);
+#ifdef Py_GIL_DISABLED
+    if (frame->f_frame->owner == FRAME_OWNED_BY_FRAME_OBJECT &&
+        &fast[i] >= frame->f_frame->stackpointer) {
+        PyObject *old = PyStackRef_AsPyObjectBorrow(fast[i]);
+        // A closure cell owns its contents and is handled below.
+        if (old == NULL || !PyCell_Check(old) ||
+            !(kind & (CO_FAST_FREE | CO_FAST_CELL))) {
+            return set_cleared_local(frame, &fast[i], value);
+        }
+    }
+#endif
     _PyStackRef oldvalue = fast[i];
     PyObject *cell = NULL;
     if (kind == CO_FAST_FREE) {
@@ -2194,18 +2230,29 @@ frame_tp_clear(PyObject *op)
     Py_CLEAR(f->f_trace);
     Py_CLEAR(f->f_extra_locals);
     Py_CLEAR(f->f_locals_cache);
+    _PyInterpreterFrame *frame = f->f_frame;
+#ifdef Py_GIL_DISABLED
+    if (f->f_overwritten_fast_locals != NULL) {
+        // Clear borrowed slots before dropping their backing references.
+        _PyStackRef *end = _PyFrame_Stackbase(frame);
+        for (_PyStackRef *p = frame->stackpointer; p < end; p++) {
+            if (!PyStackRef_RefcountOnObject(*p)) {
+                *p = PyStackRef_NULL;
+            }
+        }
+    }
+#endif
     Py_CLEAR(f->f_overwritten_fast_locals);
 
     /* locals and stack */
-    _PyStackRef *locals = _PyFrame_GetLocalsArray(f->f_frame);
-    _PyStackRef *sp = f->f_frame->stackpointer;
-    assert(sp >= locals);
-    while (sp > locals) {
-        sp--;
-        PyStackRef_CLEAR(*sp);
+    _PyStackRef *locals = _PyFrame_GetLocalsArray(frame);
+    assert(frame->stackpointer >= locals);
+    while (frame->stackpointer > locals) {
+        // A destructor may write to a slot that has already been cleared.
+        frame->stackpointer--;
+        PyStackRef_CLEAR(*frame->stackpointer);
     }
-    f->f_frame->stackpointer = locals;
-    Py_CLEAR(f->f_frame->f_locals);
+    Py_CLEAR(frame->f_locals);
     return 0;
 }
 
