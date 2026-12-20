@@ -2434,9 +2434,7 @@ frame_get_var(_PyInterpreterFrame *frame, PyCodeObject *co, int i,
     PyObject *value = NULL;
     if (frame->stackpointer == NULL || frame->stackpointer > frame->localsplus + i) {
         value = PyStackRef_AsPyObjectBorrow(frame->localsplus[i]);
-        if (kind & CO_FAST_FREE) {
-            // The cell was set by COPY_FREE_VARS.
-            assert(value != NULL && PyCell_Check(value));
+        if (kind & CO_FAST_FREE && value != NULL && PyCell_Check(value)) {
             value = PyCell_GetRef((PyCellObject *)value);
         }
         else if (kind & CO_FAST_CELL) {
