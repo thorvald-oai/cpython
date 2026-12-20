@@ -807,6 +807,25 @@ class TestFrameLocals(unittest.TestCase):
         support.gc_collect()
         self.assertIs(ref(), old)
 
+    @unittest.skipUnless(support.Py_GIL_DISABLED, "requires deferred refcounting")
+    def test_deferred_local_in_cleared_frame(self):
+        def capture(x):
+            return sys._getframe()
+
+        frame = capture(None)
+        frame.clear()
+        # Top-level functions can use deferred reference counting.
+        frame.f_locals['x'] = eval('lambda: 42', {})
+        ref = weakref.ref(frame.f_locals['x'])
+        support.gc_collect()
+        self.assertIsNotNone(ref())
+        self.assertIs(frame.f_locals['x'], ref())
+
+        frame.clear()
+        self.assertNotIn('x', frame.f_locals)
+        support.gc_collect()
+        self.assertIsNone(ref())
+
     def test_setitem_free_var_cleared_frame(self):
         def outer():
             c = 1
