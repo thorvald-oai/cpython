@@ -1126,13 +1126,36 @@ validate_gc_objects(const mi_heap_t *heap, const mi_heap_area_t *area,
 }
 #endif
 
+// Frozen and immortal frames can acquire deferred references after they
+// leave the collection. Other untracked objects may be under construction.
+static _PyInterpreterFrame *
+excluded_frame(PyObject *op)
+{
+    if (!_PyObject_GC_IS_TRACKED(op) && !_Py_IsImmortal(op)) {
+        return NULL;
+    }
+    if (PyGen_CheckExact(op) || PyCoro_CheckExact(op) || PyAsyncGen_CheckExact(op)) {
+        return &((PyGenObject *)op)->gi_iframe;
+    }
+    if (PyFrame_Check(op)) {
+        PyFrameObject *f = (PyFrameObject *)op;
+        if (f->f_frame == (_PyInterpreterFrame *)f->_f_frame_data) {
+            return f->f_frame;
+        }
+    }
+    return NULL;
+}
+
 static bool
 mark_heap_visitor(const mi_heap_t *heap, const mi_heap_area_t *area,
                   void *block, size_t block_size, void *args)
 {
-    PyObject *op = op_from_block(block, args, false);
+    PyObject *op = op_from_block_all_gc(block, args);
     if (op == NULL) {
         return true;
+    }
+    if (!_PyObject_GC_IS_TRACKED(op) || gc_is_frozen(op)) {
+        return excluded_frame(op) == NULL || mark_reachable(op) == 0;
     }
 
     if (gc_is_alive(op) || !gc_is_unreachable(op)) {
@@ -1202,6 +1225,13 @@ scan_heap_visitor(const mi_heap_t *heap, const mi_heap_area_t *area,
     // tuples have been untracked.
     state->long_lived_total++;
     if (!_PyObject_GC_IS_TRACKED(op) || gc_is_frozen(op)) {
+        // Shutdown disables deferred refcounting on the frame's targets.
+        if (state->reason == _Py_GC_REASON_SHUTDOWN) {
+            _PyInterpreterFrame *frame = excluded_frame(op);
+            if (frame != NULL) {
+                frame_disable_deferred_refcounting(frame);
+            }
+        }
         return true;
     }
 

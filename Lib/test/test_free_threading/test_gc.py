@@ -23,6 +23,47 @@ class MyObj:
 
 @threading_helper.requires_working_threading()
 class TestGC(TestCase):
+    def test_frozen_generator_keeps_deferred_local_alive(self):
+        # Exercise both ordinary and shutdown GC with the same suspended slot.
+        setup = """if 1:
+            import gc, weakref
+            gc.disable()
+
+            def gen():
+                local = fn
+                yield
+                [local]  # Drop a counted reference to the live local.
+                yield local()
+
+            g = gen()
+            gc.freeze()
+            def fn():
+                return int(42)
+            ref = weakref.ref(fn)
+            next(g)
+            del fn
+            """
+        assert_python_ok("-c", setup + """
+            gc.collect()
+            assert ref() is not None
+            assert next(g) == 42
+            g.close()
+            gc.collect()
+            assert ref() is None
+            """)
+
+        _, out, _ = assert_python_ok("-c", setup + """
+            class Cleanup:
+                def __del__(self):
+                    print(next(self.gen), flush=True)
+
+            owner = Cleanup()
+            owner.gen = g
+            owner.cycle = owner
+            del owner, g
+            """)
+        self.assertEqual(out.strip(), b"42")
+
     def test_get_objects(self):
         event = threading.Event()
 
