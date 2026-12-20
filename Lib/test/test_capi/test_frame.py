@@ -33,6 +33,13 @@ class FrameTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             _testcapi.frame_getvar(current_frame, 123)
 
+    def test_getvar_uninitialized_free_variable(self):
+        value = 42
+        code = (lambda: value).__code__
+        frame = _testcapi.frame_new(code, globals(), {})
+        with self.assertRaises(NameError):
+            _testcapi.frame_getvar(frame, "value")
+
     def getgenframe(self):
         yield sys._getframe()
 
